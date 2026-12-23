@@ -1,8 +1,0 @@
-Parts = Finished? :
-  CELL_SYSTEM = Yes. (partly)
-  COLOR_UNIT  = Yes (Not working)
-  AUDIO_UNIT  = Yes.
-  GEOMETRY_UNIT = Yes.
-  INPUT_UNIT = No.
-  DEBUG_UNIT = No.
-  Anti-Cheat_UNIT = No.
