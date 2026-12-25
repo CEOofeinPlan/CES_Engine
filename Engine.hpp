@@ -54,6 +54,13 @@ namespace CES {
                 this->a = a;
             }
 
+            Color(array<uint8_t, 3> precolor, uint8_t a = 0) {
+                this->r = precolor[0];
+                this->g = precolor[1];
+                this->b = precolor[2];
+                this->a = a;
+            }
+
             uint32_t toInt() const {
                 return (uint32_t(r) << 24) | (uint32_t(g) << 16) | (uint32_t(b) << 8 ) | uint32_t(a);
             }
@@ -73,6 +80,27 @@ namespace CES {
                 }
             };
         };
+
+        using PreColor = array<uint8_t, 3>;
+
+        constexpr PreColor BLACK                    {0, 0, 0};
+        constexpr PreColor Light_RED                {128, 0, 0};
+        constexpr PreColor Light_GREEN              {0, 128, 0};
+        constexpr PreColor Light_YELLOW              {128, 128, 0};
+        constexpr PreColor Light_BLUE               {0, 0, 128};
+        constexpr PreColor Light_MAGENTA            {128, 0, 128};
+        constexpr PreColor Light_CYAN               {0, 128, 128};
+        constexpr PreColor Light_GRAY               {192, 192, 192};
+
+        constexpr PreColor GRAY                     {128, 128, 128};
+        constexpr PreColor RED                      {255, 0, 0};
+        constexpr PreColor GREEN                    {0, 255, 0};
+        constexpr PreColor YELLOW                   {255, 255, 0};
+        constexpr PreColor BLUE                     {0, 0, 255};
+        constexpr PreColor MAGENTA                  {255, 0, 255};
+        constexpr PreColor CYAN                     {0, 255, 255};
+        constexpr PreColor WHITE                    {255, 255, 255};
+
 
         /*
         
@@ -184,7 +212,6 @@ namespace CES {
 
                 return out;
             }
-
         };
 
         /*
@@ -378,6 +405,16 @@ namespace CES {
                     }
                 }
 
+                void writeText(int x, int y, int z, CES::Color color, CES::Color bg_color, const string& txt, bool horizontal = true, bool inversive = false) {
+                    lock_guard<mutex> lock(mtx_write);
+                    for (auto& c : txt) {
+                        Cell xy(x,y,z,color,bg_color,c);
+                        change.push_back(xy);
+                        if (horizontal) x += inversive ? -1 : 1;
+                        else y += inversive ? -1 : 1;
+                    }
+                }
+
                 void writeCell(const Cell& xy) {
                     lock_guard<mutex> lock(mtx_write);
                     change.push_back(xy);
@@ -392,6 +429,14 @@ namespace CES {
                     if (!xy || xy->empty()) return;
                     lock_guard<mutex> lock(mtx_write);
                     change.insert(change.end(), xy->begin(), xy->end());
+                }
+
+                void writeCell(vector<Cell>&& xy) {
+                    if (xy.empty()) return;
+                    lock_guard<mutex> lock(mtx_write);
+                    change.insert(change.end(),
+                    make_move_iterator(xy.begin()),
+                    make_move_iterator(xy.end()));
                 }
 
                 void removeCell(int x, int y) {
@@ -417,7 +462,7 @@ namespace CES {
                 }
 
                 void ClearConsole() {
-                    cout << "\033[2J\033[1;1H\033[?25l";
+                    cout << "\033[2J\033[3J\033[H" << flush;
                 }
 
                 void OutputCurWindow() {
@@ -1267,243 +1312,243 @@ namespace CES {
                 KEY_COUNT
             };
 
-        class Input {
-        public:
-            Input() {
-                disable_echo();
-                dev = find_keyboard();
-                if (dev.empty()) {
-                    cerr << "Kein Keyboard gefunden!\n";
-                    return;
+            class Input {
+            public:
+                Input() {
+                    disable_echo();
+                    dev = find_keyboard();
+                    if (dev.empty()) {
+                        cerr << "Kein Keyboard gefunden!\n";
+                        return;
+                    }
+
+                    fd = ::open(dev.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+                    if (fd < 0) {
+                        cerr << "Fehler beim Öffnen: " << strerror(errno) << "\n";
+                        fd = -1;
+                        return;
+                    }
+
+                    sync_key_states();
                 }
 
-                fd = ::open(dev.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-                if (fd < 0) {
-                    cerr << "Fehler beim Öffnen: " << strerror(errno) << "\n";
-                    fd = -1;
-                    return;
-                }
-
-                sync_key_states();
-            }
-
-            ~Input() {
-                if (fd >= 0) {
-                    close(fd);
-                    fd = -1;
-                }
-                enable_echo();
-            }
-
-            Input(const Input&) = delete;
-            Input& operator=(const Input&) = delete;
-
-            // Einmal pro Frame aufrufen, um alle ausstehenden evdev-Events zu verarbeiten
-            void poll() {
-                prev_down = cur_down;
-
-                if (fd < 0) {
-                    cur_down.fill(false);
-                    return;
-                }
-
-                bool dropping = false;
-                input_event ev{};
-
-                while (true) {
-                    const ssize_t n = ::read(fd, &ev, sizeof(ev));
-                    if (n < 0) {
-                        if (errno == EINTR) continue;
-                        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                ~Input() {
+                    if (fd >= 0) {
                         close(fd);
                         fd = -1;
+                    }
+                    enable_echo();
+                }
+
+                Input(const Input&) = delete;
+                Input& operator=(const Input&) = delete;
+
+                // Einmal pro Frame aufrufen, um alle ausstehenden evdev-Events zu verarbeiten
+                void poll() {
+                    prev_down = cur_down;
+
+                    if (fd < 0) {
                         cur_down.fill(false);
-                        break;
+                        return;
                     }
-                    if (n != static_cast<ssize_t>(sizeof(ev))) break;
 
-                    if (ev.type == EV_SYN) {
-                        if (ev.code == SYN_DROPPED) dropping = true;
-                        else if (ev.code == SYN_REPORT && dropping) {
-                            sync_key_states();
-                            dropping = false;
+                    bool dropping = false;
+                    input_event ev{};
+
+                    while (true) {
+                        const ssize_t n = ::read(fd, &ev, sizeof(ev));
+                        if (n < 0) {
+                            if (errno == EINTR) continue;
+                            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                            close(fd);
+                            fd = -1;
+                            cur_down.fill(false);
+                            break;
                         }
-                        continue;
-                    }
+                        if (n != static_cast<ssize_t>(sizeof(ev))) break;
 
-                    if (dropping) continue;
+                        if (ev.type == EV_SYN) {
+                            if (ev.code == SYN_DROPPED) dropping = true;
+                            else if (ev.code == SYN_REPORT && dropping) {
+                                sync_key_states();
+                                dropping = false;
+                            }
+                            continue;
+                        }
 
-                    if (ev.type == EV_KEY) {
-                        const int key = map_evcode_to_index(ev.code);
-                        if (key >= 0 && key < KEY_COUNT) cur_down[key] = (ev.value == 1 || ev.value == 2);
-                    }
-                }
-            }
+                        if (dropping) continue;
 
-            bool isDown(Key_Inputs input) const {
-                const int idx = static_cast<int>(input);
-                return (idx >= 0 && idx < KEY_COUNT) ? cur_down[idx] : false;
-            }
-
-            bool justPressed(Key_Inputs input) const {
-                const int idx = static_cast<int>(input);
-                return (idx >= 0 && idx < KEY_COUNT) ? (cur_down[idx] && !prev_down[idx]) : false;
-            }
-
-            bool justReleased(Key_Inputs input) const {
-                const int idx = static_cast<int>(input);
-                return (idx >= 0 && idx < KEY_COUNT) ? (!cur_down[idx] && prev_down[idx]) : false;
-            }
-
-            // Kompatibilität zu deinem bisherigen Namen
-            bool getCurState(Key_Inputs input) {
-                poll();
-                return isDown(input);
-            }
-
-            bool getLastState(Key_Inputs input) const {
-                const int idx = static_cast<int>(input);
-                return (idx >= 0 && idx < KEY_COUNT) ? prev_down[idx] : false;
-            }
-
-            const string& getDevicePath() const { return dev; }
-            bool isReady() const { return fd >= 0; }
-
-        private:
-            int fd = -1;
-            string dev;
-            array<bool, KEY_COUNT> cur_down{};
-            array<bool, KEY_COUNT> prev_down{};
-            bool echo_disabled = false;
-            termios saved_termios{};
-
-            static bool test_bit(const unsigned long* mask, int bit) {
-                return (mask[bit / (8 * sizeof(unsigned long))] >> (bit % (8 * sizeof(unsigned long)))) & 1UL;
-            }
-
-            bool can_open_keyboard(const string& path) const {
-                const int test_fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-                if (test_fd < 0) return false;
-
-                unsigned long ev_bits[(EV_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))]{};
-                unsigned long key_bits[(KEY_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))]{};
-
-                const bool ok =
-                    (::ioctl(test_fd, EVIOCGBIT(0, sizeof(ev_bits)), ev_bits) >= 0) &&
-                    test_bit(ev_bits, EV_KEY) &&
-                    (::ioctl(test_fd, EVIOCGBIT(EV_KEY, sizeof(key_bits)), key_bits) >= 0) &&
-                    (test_bit(key_bits, KEY_A) || test_bit(key_bits, KEY_SPACE) || test_bit(key_bits, KEY_ENTER));
-
-                ::close(test_fd);
-                return ok;
-            }
-
-            string find_keyboard() const {
-                namespace fs = filesystem;
-                const fs::path by_path("/dev/input/by-path");
-                error_code ec;
-
-                if (fs::exists(by_path, ec)) {
-                    for (const auto& entry : fs::directory_iterator(by_path, ec)) {
-                        const string name = entry.path().filename().string();
-                        if (name.find("kbd") == string::npos) continue;
-                        const fs::path resolved = fs::canonical(entry.path(), ec);
-                        if (!ec && can_open_keyboard(resolved.string())) {
-                            return resolved.string();
+                        if (ev.type == EV_KEY) {
+                            const int key = map_evcode_to_index(ev.code);
+                            if (key >= 0 && key < KEY_COUNT) cur_down[key] = (ev.value == 1 || ev.value == 2);
                         }
                     }
                 }
 
-                const fs::path input_dir("/dev/input");
-                if (fs::exists(input_dir, ec)) {
-                    for (const auto& entry : fs::directory_iterator(input_dir, ec)) {
-                        const string name = entry.path().filename().string();
-                        if (name.rfind("event", 0) != 0) continue;
-                        if (can_open_keyboard(entry.path().string())) {
-                            return entry.path().string();
+                bool isDown(Key_Inputs input) const {
+                    const int idx = static_cast<int>(input);
+                    return (idx >= 0 && idx < KEY_COUNT) ? cur_down[idx] : false;
+                }
+
+                bool justPressed(Key_Inputs input) const {
+                    const int idx = static_cast<int>(input);
+                    return (idx >= 0 && idx < KEY_COUNT) ? (cur_down[idx] && !prev_down[idx]) : false;
+                }
+
+                bool justReleased(Key_Inputs input) const {
+                    const int idx = static_cast<int>(input);
+                    return (idx >= 0 && idx < KEY_COUNT) ? (!cur_down[idx] && prev_down[idx]) : false;
+                }
+
+                // Kompatibilität zu deinem bisherigen Namen
+                bool getCurState(Key_Inputs input) {
+                    poll();
+                    return isDown(input);
+                }
+
+                bool getLastState(Key_Inputs input) const {
+                    const int idx = static_cast<int>(input);
+                    return (idx >= 0 && idx < KEY_COUNT) ? prev_down[idx] : false;
+                }
+
+                const string& getDevicePath() const { return dev; }
+                bool isReady() const { return fd >= 0; }
+
+            private:
+                int fd = -1;
+                string dev;
+                array<bool, KEY_COUNT> cur_down{};
+                array<bool, KEY_COUNT> prev_down{};
+                bool echo_disabled = false;
+                termios saved_termios{};
+
+                static bool test_bit(const unsigned long* mask, int bit) {
+                    return (mask[bit / (8 * sizeof(unsigned long))] >> (bit % (8 * sizeof(unsigned long)))) & 1UL;
+                }
+
+                bool can_open_keyboard(const string& path) const {
+                    const int test_fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+                    if (test_fd < 0) return false;
+
+                    unsigned long ev_bits[(EV_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))]{};
+                    unsigned long key_bits[(KEY_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))]{};
+
+                    const bool ok =
+                        (::ioctl(test_fd, EVIOCGBIT(0, sizeof(ev_bits)), ev_bits) >= 0) &&
+                        test_bit(ev_bits, EV_KEY) &&
+                        (::ioctl(test_fd, EVIOCGBIT(EV_KEY, sizeof(key_bits)), key_bits) >= 0) &&
+                        (test_bit(key_bits, KEY_A) || test_bit(key_bits, KEY_SPACE) || test_bit(key_bits, KEY_ENTER));
+
+                    ::close(test_fd);
+                    return ok;
+                }
+
+                string find_keyboard() const {
+                    namespace fs = filesystem;
+                    const fs::path by_path("/dev/input/by-path");
+                    error_code ec;
+
+                    if (fs::exists(by_path, ec)) {
+                        for (const auto& entry : fs::directory_iterator(by_path, ec)) {
+                            const string name = entry.path().filename().string();
+                            if (name.find("kbd") == string::npos) continue;
+                            const fs::path resolved = fs::canonical(entry.path(), ec);
+                            if (!ec && can_open_keyboard(resolved.string())) {
+                                return resolved.string();
+                            }
+                        }
+                    }
+
+                    const fs::path input_dir("/dev/input");
+                    if (fs::exists(input_dir, ec)) {
+                        for (const auto& entry : fs::directory_iterator(input_dir, ec)) {
+                            const string name = entry.path().filename().string();
+                            if (name.rfind("event", 0) != 0) continue;
+                            if (can_open_keyboard(entry.path().string())) {
+                                return entry.path().string();
+                            }
+                        }
+                    }
+                    return {};
+                }
+
+                void sync_key_states() {
+                    cur_down.fill(false);
+                    if (fd < 0) return;
+
+                    unsigned long key_state[(KEY_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))]{};
+                    if (::ioctl(fd, EVIOCGKEY(sizeof(key_state)), key_state) < 0) return;
+
+                    for (unsigned int code = 0; code <= KEY_MAX; ++code) {
+                        if (!test_bit(key_state, static_cast<int>(code))) continue;
+                        const int idx = map_evcode_to_index(code);
+                        if (idx >= 0 && idx < KEY_COUNT) {
+                            cur_down[idx] = true;
                         }
                     }
                 }
-                return {};
-            }
 
-            void sync_key_states() {
-                cur_down.fill(false);
-                if (fd < 0) return;
+                static int map_evcode_to_index(unsigned int code) {
+                    switch (code) {
+                        case KEY_A: return A; case KEY_B: return B; case KEY_C: return C;
+                        case KEY_D: return D; case KEY_E: return E; case KEY_F: return F;
+                        case KEY_G: return G; case KEY_H: return H; case KEY_I: return I;
+                        case KEY_J: return J; case KEY_K: return K; case KEY_L: return L;
+                        case KEY_M: return M; case KEY_N: return N; case KEY_O: return O;
+                        case KEY_P: return P; case KEY_Q: return Q; case KEY_R: return R;
+                        case KEY_S: return S; case KEY_T: return T; case KEY_U: return U;
+                        case KEY_V: return V; case KEY_W: return W; case KEY_X: return X;
+                        case KEY_Y: return Y; case KEY_Z: return Z;
 
-                unsigned long key_state[(KEY_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))]{};
-                if (::ioctl(fd, EVIOCGKEY(sizeof(key_state)), key_state) < 0) return;
+                        case KEY_0: return DIGIT_0; case KEY_1: return DIGIT_1; case KEY_2: return DIGIT_2;
+                        case KEY_3: return DIGIT_3; case KEY_4: return DIGIT_4; case KEY_5: return DIGIT_5;
+                        case KEY_6: return DIGIT_6; case KEY_7: return DIGIT_7; case KEY_8: return DIGIT_8;
+                        case KEY_9: return DIGIT_9;
 
-                for (unsigned int code = 0; code <= KEY_MAX; ++code) {
-                    if (!test_bit(key_state, static_cast<int>(code))) continue;
-                    const int idx = map_evcode_to_index(code);
-                    if (idx >= 0 && idx < KEY_COUNT) {
-                        cur_down[idx] = true;
+                        case KEY_ESC: return ESCAPE; case KEY_TAB: return TAB; case KEY_CAPSLOCK: return CAPS_LOCK;
+                        case KEY_LEFTSHIFT: return SHIFT_L; case KEY_RIGHTSHIFT: return SHIFT_R;
+                        case KEY_LEFTCTRL: return CTRL_L; case KEY_RIGHTCTRL: return CTRL_R;
+                        case KEY_LEFTALT: return ALT; case KEY_RIGHTALT: return ALT_GR;
+                        case KEY_LEFTMETA: return WIN_L; case KEY_RIGHTMETA: return WIN_R;
+
+                        case KEY_ENTER: return ENTER; case KEY_BACKSPACE: return BACKSPACE; case KEY_SPACE: return SPACE;
+
+                        case KEY_F1: return F1; case KEY_F2: return F2; case KEY_F3: return F3; case KEY_F4: return F4;
+                        case KEY_F5: return F5; case KEY_F6: return F6; case KEY_F7: return F7; case KEY_F8: return F8;
+                        case KEY_F9: return F9; case KEY_F10: return F10; case KEY_F11: return F11; case KEY_F12: return F12;
+
+                        case KEY_SYSRQ: return PRINT; case KEY_SCROLLLOCK: return SCROLL; case KEY_PAUSE: return PAUSE;
+                        case KEY_INSERT: return INSERT; case KEY_DELETE: return DELETE; case KEY_HOME: return HOME;
+                        case KEY_END: return END; case KEY_PAGEUP: return PAGE_UP; case KEY_PAGEDOWN: return PAGE_DOWN;
+
+                        case KEY_UP: return ARROW_UP; case KEY_DOWN: return ARROW_DOWN;
+                        case KEY_LEFT: return ARROW_LEFT; case KEY_RIGHT: return ARROW_RIGHT;
+
+                        case KEY_KP0: return NUM_0; case KEY_KP1: return NUM_1; case KEY_KP2: return NUM_2;
+                        case KEY_KP3: return NUM_3; case KEY_KP4: return NUM_4; case KEY_KP5: return NUM_5;
+                        case KEY_KP6: return NUM_6; case KEY_KP7: return NUM_7; case KEY_KP8: return NUM_8;
+                        case KEY_KP9: return NUM_9;
+                        case KEY_NUMLOCK: return NUM_LOCK; case KEY_KPPLUS: return NUM_ADD; case KEY_KPMINUS: return NUM_SUBTRACT;
+                        case KEY_KPASTERISK: return NUM_MULTIPLE; case KEY_KPSLASH: return NUM_DIVIDE;
+                        case KEY_KPENTER: return NUM_ENTER; case KEY_KPDOT: return NUM_DOT;
+                        default: return -1;
                     }
                 }
-            }
 
-            static int map_evcode_to_index(unsigned int code) {
-                switch (code) {
-                    case KEY_A: return A; case KEY_B: return B; case KEY_C: return C;
-                    case KEY_D: return D; case KEY_E: return E; case KEY_F: return F;
-                    case KEY_G: return G; case KEY_H: return H; case KEY_I: return I;
-                    case KEY_J: return J; case KEY_K: return K; case KEY_L: return L;
-                    case KEY_M: return M; case KEY_N: return N; case KEY_O: return O;
-                    case KEY_P: return P; case KEY_Q: return Q; case KEY_R: return R;
-                    case KEY_S: return S; case KEY_T: return T; case KEY_U: return U;
-                    case KEY_V: return V; case KEY_W: return W; case KEY_X: return X;
-                    case KEY_Y: return Y; case KEY_Z: return Z;
-
-                    case KEY_0: return DIGIT_0; case KEY_1: return DIGIT_1; case KEY_2: return DIGIT_2;
-                    case KEY_3: return DIGIT_3; case KEY_4: return DIGIT_4; case KEY_5: return DIGIT_5;
-                    case KEY_6: return DIGIT_6; case KEY_7: return DIGIT_7; case KEY_8: return DIGIT_8;
-                    case KEY_9: return DIGIT_9;
-
-                    case KEY_ESC: return ESCAPE; case KEY_TAB: return TAB; case KEY_CAPSLOCK: return CAPS_LOCK;
-                    case KEY_LEFTSHIFT: return SHIFT_L; case KEY_RIGHTSHIFT: return SHIFT_R;
-                    case KEY_LEFTCTRL: return CTRL_L; case KEY_RIGHTCTRL: return CTRL_R;
-                    case KEY_LEFTALT: return ALT; case KEY_RIGHTALT: return ALT_GR;
-                    case KEY_LEFTMETA: return WIN_L; case KEY_RIGHTMETA: return WIN_R;
-
-                    case KEY_ENTER: return ENTER; case KEY_BACKSPACE: return BACKSPACE; case KEY_SPACE: return SPACE;
-
-                    case KEY_F1: return F1; case KEY_F2: return F2; case KEY_F3: return F3; case KEY_F4: return F4;
-                    case KEY_F5: return F5; case KEY_F6: return F6; case KEY_F7: return F7; case KEY_F8: return F8;
-                    case KEY_F9: return F9; case KEY_F10: return F10; case KEY_F11: return F11; case KEY_F12: return F12;
-
-                    case KEY_SYSRQ: return PRINT; case KEY_SCROLLLOCK: return SCROLL; case KEY_PAUSE: return PAUSE;
-                    case KEY_INSERT: return INSERT; case KEY_DELETE: return DELETE; case KEY_HOME: return HOME;
-                    case KEY_END: return END; case KEY_PAGEUP: return PAGE_UP; case KEY_PAGEDOWN: return PAGE_DOWN;
-
-                    case KEY_UP: return ARROW_UP; case KEY_DOWN: return ARROW_DOWN;
-                    case KEY_LEFT: return ARROW_LEFT; case KEY_RIGHT: return ARROW_RIGHT;
-
-                    case KEY_KP0: return NUM_0; case KEY_KP1: return NUM_1; case KEY_KP2: return NUM_2;
-                    case KEY_KP3: return NUM_3; case KEY_KP4: return NUM_4; case KEY_KP5: return NUM_5;
-                    case KEY_KP6: return NUM_6; case KEY_KP7: return NUM_7; case KEY_KP8: return NUM_8;
-                    case KEY_KP9: return NUM_9;
-                    case KEY_NUMLOCK: return NUM_LOCK; case KEY_KPPLUS: return NUM_ADD; case KEY_KPMINUS: return NUM_SUBTRACT;
-                    case KEY_KPASTERISK: return NUM_MULTIPLE; case KEY_KPSLASH: return NUM_DIVIDE;
-                    case KEY_KPENTER: return NUM_ENTER; case KEY_KPDOT: return NUM_DOT;
-                    default: return -1;
+                void disable_echo() {
+                    if (!isatty(STDIN_FILENO)) return;
+                    if (tcgetattr(STDIN_FILENO, &saved_termios) != 0) return;
+                    termios raw = saved_termios;
+                    raw.c_lflag &= ~ECHO;
+                    if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0) {
+                        echo_disabled = true;
+                    }
                 }
-            }
 
-            void disable_echo() {
-                if (!isatty(STDIN_FILENO)) return;
-                if (tcgetattr(STDIN_FILENO, &saved_termios) != 0) return;
-                termios raw = saved_termios;
-                raw.c_lflag &= ~ECHO;
-                if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0) {
-                    echo_disabled = true;
+                void enable_echo() {
+                    if (!echo_disabled || !isatty(STDIN_FILENO)) return;
+                    tcsetattr(STDIN_FILENO, TCSANOW, &saved_termios);
+                    echo_disabled = false;
                 }
-            }
-
-            void enable_echo() {
-                if (!echo_disabled || !isatty(STDIN_FILENO)) return;
-                tcsetattr(STDIN_FILENO, TCSANOW, &saved_termios);
-                echo_disabled = false;
-            }
-        };
+            };
 };
